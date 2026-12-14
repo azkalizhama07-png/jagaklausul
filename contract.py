@@ -16,8 +16,8 @@ This contract watches meaning, not bytes:
    page and grade every baseline clause PRESERVED (same commitment,
    wording may differ) / WEAKENED (narrower, conditional, hedged) /
    MISSING (not addressed) / CONTRADICTED (page states the opposite).
-   Validators must agree on the outcome bucket and near-identical
-   verdicts; raw prose never becomes state.
+   Validators must agree on the outcome bucket, the exact drift
+   score and the per-clause drift points; raw prose never becomes state.
 3. Drift scoring is deterministic: critical WEAKENED/MISSING = 40,
    critical CONTRADICTED = 60, normal WEAKENED/MISSING = 15,
    normal CONTRADICTED = 25, capped at 100. Any critical clause not
@@ -175,13 +175,28 @@ def _normalize_verdicts(raw, clause_count: int) -> list:
 
 
 def _validator_agrees(leader: list, own: list, clauses: list) -> bool:
-    """Accept the leader only if the outcome bucket matches and at most
-    one clause verdict differs."""
+    """Accept the leader only if consensus binds the exact drift score.
+
+    The validator recomputes drift deterministically from its own
+    independently fetched verdicts and requires the exact same total
+    drift, the exact same per-clause drift points (the score-driving
+    counts), the same critical-broken pattern, and the same outcome
+    bucket. A different verdict set that merely lands in the same
+    bucket with a different score (e.g. drift 37 vs 62, both
+    MINOR/MATERIAL-style) is rejected: the finalized drift is exactly
+    the drift every agreeing validator computed."""
     if _outcome(clauses, leader) != _outcome(clauses, own):
         return False
-    matches = sum(1 for a, b in zip(leader, own)
-                  if a["verdict"] == b["verdict"])
-    return matches >= len(leader) - 1
+    if _drift(clauses, leader) != _drift(clauses, own):
+        return False
+    for clause, a, b in zip(clauses, leader, own):
+        if DRIFT_POINTS.get((clause["level"], a["verdict"]), 0) != \
+                DRIFT_POINTS.get((clause["level"], b["verdict"]), 0):
+            return False
+        if clause["level"] == "critical" and \
+                (a["verdict"] == "PRESERVED") != (b["verdict"] == "PRESERVED"):
+            return False
+    return True
 
 
 class JagaKlausul(gl.Contract):
@@ -199,8 +214,7 @@ class JagaKlausul(gl.Contract):
             raise gl.vm.UserError("watch not found")
         return self.watches[watch_id]
 
-    @staticmethod
-    def _check_url(url: str) -> str:
+    def _check_url(self, url: str) -> str:
         url = url.strip()
         if (not url.startswith("https://") or len(url) > MAX_URL_CHARS
                 or " " in url or "@" in url.split("/", 3)[2]):
